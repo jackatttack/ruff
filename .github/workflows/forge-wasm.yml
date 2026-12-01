@@ -1,0 +1,63 @@
+name: forge-wasm
+
+# Builds Ruff's own ruff_wasm crate for the web (wasm-pack, web target),
+# smoke-tests it in Node, and publishes ruff_wasm.js + ruff_wasm_bg.wasm as the
+# release "wasm-latest" for Jack's phone (projects/ruff_lab).
+# Started from Forge with: GIT build forge-wasm.yml wasm-latest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # Ruff's release profile uses fat LTO, far too slow for a build we wait on.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (pinned in rust-toolchain.toml) and wasm target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The same wasm-pack and wasm-bindgen setup Ruff's own build-wasm.yml uses.
+      - uses: jetli/wasm-pack-action@0d096b08b4e5a7de8c28de67e11e945404e9eefa # v0.4.0
+        with:
+          version: v0.13.1
+      - uses: jetli/wasm-bindgen-action@20b33e20595891ab1a0ed73145d8a21fc96e7c29 # v0.2.0
+
+      - name: Build ruff_wasm (web target)
+        run: wasm-pack build --target web crates/ruff_wasm
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp crates/ruff_wasm/pkg/ruff_wasm.js crates/ruff_wasm/pkg/ruff_wasm_bg.wasm dist/
+          ls -l dist
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Smoke test (format + check in Node)
+        run: node forge/smoke.mjs crates/ruff_wasm/pkg
+
+      - name: Publish release wasm-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete wasm-latest --yes --cleanup-tag || true
+          gh release create wasm-latest dist/ruff_wasm.js dist/ruff_wasm_bg.wasm \
+            --title "ruff_wasm (latest build, web target)" \
+            --notes "Built from ${{ github.sha }}. Smoke test passed." \
+            --target ${{ github.sha }}

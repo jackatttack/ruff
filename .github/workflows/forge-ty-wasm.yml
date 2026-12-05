@@ -1,0 +1,66 @@
+name: forge-ty-wasm
+
+# Builds Ruff's ty_wasm crate (the ty type checker) for the web (wasm-pack,
+# web target), smoke-tests it in Node, and publishes ty_wasm.js +
+# ty_wasm_bg.wasm as the release "ty-wasm-latest" for Jack's phone
+# (wasmkit engine library/wasm_binaries/ty).
+# Started from Forge with: GIT build forge-ty-wasm.yml ty-wasm-latest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # Ruff's release profile uses fat LTO, far too slow for a build we wait on.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (pinned in rust-toolchain.toml) and wasm target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ty-wasm
+
+      # The same wasm-pack and wasm-bindgen setup as forge-wasm.yml.
+      - uses: jetli/wasm-pack-action@0d096b08b4e5a7de8c28de67e11e945404e9eefa # v0.4.0
+        with:
+          version: v0.13.1
+      - uses: jetli/wasm-bindgen-action@20b33e20595891ab1a0ed73145d8a21fc96e7c29 # v0.2.0
+
+      - name: Build ty_wasm (web target)
+        run: wasm-pack build --target web crates/ty_wasm
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp crates/ty_wasm/pkg/ty_wasm.js crates/ty_wasm/pkg/ty_wasm_bg.wasm dist/
+          ls -l dist
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Smoke test (open + check + hover in Node)
+        run: node forge/smoke_ty.mjs crates/ty_wasm/pkg
+
+      - name: Publish release ty-wasm-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ty-wasm-latest --yes --cleanup-tag || true
+          gh release create ty-wasm-latest dist/ty_wasm.js dist/ty_wasm_bg.wasm \
+            --title "ty_wasm (latest build, web target)" \
+            --notes "Built from ${{ github.sha }}. Smoke test passed." \
+            --target ${{ github.sha }}
